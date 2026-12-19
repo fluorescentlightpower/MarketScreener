@@ -1,0 +1,41 @@
+{
+  "schema_version": "direction-features-v2",
+  "timeframe": "1m",
+  "lookbackSteps": 64,
+  "featureColumns": [
+    "rd_value",
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume"
+  ],
+  "model_features": [
+    "return_1",
+    "return_3",
+    "return_5",
+    "return_10",
+    "sma_gap_10",
+    "volatility_10",
+    "return_scaled_10",
+    "relative_volume_10",
+    "range_pct",
+    "body_pct",
+    "volume_log_change",
+    "rd_change"
+  ],
+  "no_rd_features": [
+    "return_1",
+    "return_3",
+    "return_5",
+    "return_10",
+    "sma_gap_10",
+    "volatility_10",
+    "return_scaled_10",
+    "relative_volume_10",
+    "range_pct",
+    "body_pct",
+    "volume_log_change"
+  ],
+  "rows_order": "old_to_new"
+}

@@ -1,0 +1,12 @@
+{
+  "schema_version": "direction-h10-v1",
+  "horizon": 10,
+  "deadband_quantile": 0.5,
+  "stable_fraction": 0.6,
+  "labels": {
+    "-1": "SELL_HOLD",
+    "0": "NEUTRAL",
+    "1": "BUY_HOLD"
+  },
+  "label_available_after_bars": 10
+}

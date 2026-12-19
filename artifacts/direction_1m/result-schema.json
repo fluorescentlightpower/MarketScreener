@@ -1,0 +1,25 @@
+{
+  "schema_version": "direction-result-v1",
+  "model_version": "direction-1m-catboost-v2",
+  "statuses": [
+    "OK",
+    "NO_SIGNAL"
+  ],
+  "required_fields": [
+    "schema_version",
+    "status",
+    "reason",
+    "symbol",
+    "timeframe",
+    "windowEndTimestamp",
+    "generatedAt",
+    "model_version",
+    "state",
+    "state_name",
+    "probabilities",
+    "confidence",
+    "price",
+    "processing_id",
+    "duplicate"
+  ]
+}

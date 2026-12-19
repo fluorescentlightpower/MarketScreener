@@ -30,3 +30,10 @@ Thumbs.db
 
 # Docker
 *.pid
+.env
+state/
+artifacts/**/examples.json
+.pytest_cache/
+.ruff_cache/
+runs/
+artifacts/**/evaluation-run.json
