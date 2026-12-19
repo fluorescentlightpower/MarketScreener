@@ -57,6 +57,62 @@ Nginx принимает HTTP на 127.0.0.1:5000 и передает запро
 
 Полный запрос формирует [tests/support.py](tests/support.py). В каждом вызове используются актуальные метки UTC и синтетические числа. Следующие команды выполняются с активным Python из корня проекта. Для асинхронной части нужен worker и брокер.
 
+Пример тела запроса (массивы features и timestamps для наглядности показаны частично):
+
+```json
+{
+  "timeframe": "1m",
+  "lookbackSteps": 64,
+  "featureColumns": [
+    "rd_value",
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume"
+  ],
+  "generatedAt": 1793145600000,
+  "items": [
+    {
+      "symbol": "BTCUSDT",
+      "state": "READY",
+      "reason": "window_ready",
+      "pointCount": 64,
+      "windowStartTimestamp": 1793141760000,
+      "windowEndTimestamp": 1793145540000,
+      "timestamps": [
+        1793141760000,
+        1793141820000,
+        1793141880000
+      ],
+      "features": [
+        [0.12, 95000, 95100, 94900, 95050, 125.4],
+        [0.15, 95050, 95200, 95000, 95150, 142.6],
+        [0.18, 95150, 95300, 95100, 95200, 187.4]
+      ]
+    },
+    {
+      "symbol": "ETHUSDT",
+      "state": "READY",
+      "reason": "window_ready",
+      "pointCount": 64,
+      "windowStartTimestamp": 1793141760000,
+      "windowEndTimestamp": 1793145540000,
+      "timestamps": [
+        1793141760000,
+        1793141820000,
+        1793141880000
+      ],
+      "features": [
+        [0.21, 3200, 3210, 3190, 3205, 245.1],
+        [0.24, 3205, 3220, 3200, 3215, 310.5],
+        [0.26, 3215, 3230, 3210, 3225, 287.3]
+      ]
+    }
+  ]
+}
+```
+
 ```powershell
 $base = "http://127.0.0.1:5000"
 $body = python -m tests.support
