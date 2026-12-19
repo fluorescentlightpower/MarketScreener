@@ -1,0 +1,7 @@
+*
+!app/
+!src/
+!worker/
+!uwsgi.ini
+!requirements.txt
+**/__pycache__

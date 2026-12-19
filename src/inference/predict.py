@@ -83,7 +83,12 @@ class Service:
             self.model, _ = loader()
             log("model_loaded", model_version=MODEL_VERSION)
         except Exception as exc:
-            self.error = str(exc) if type(exc) is ValueError else type(exc).__name__
+            if isinstance(exc, FileNotFoundError):
+                from pathlib import Path
+
+                self.error = "missing_" + Path(exc.filename).name
+            else:
+                self.error = str(exc) if type(exc) is ValueError else type(exc).__name__
             log("model_unavailable", logging.ERROR, reason=self.error)
 
     def process_one(self, envelope, item, now, job):

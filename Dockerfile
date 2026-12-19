@@ -1,22 +1,15 @@
-FROM python:3.12-slim
+FROM python:3.13-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential
+RUN pip wheel --no-deps -w /wheels uwsgi==2.0.31
 
+FROM python:3.13-slim
 WORKDIR /app
-
-RUN apt-get update && apt-get install -y \
-    build-essential \
-    && rm -rf /var/lib/apt/lists/*
-
+COPY --from=build /wheels /wheels
 COPY requirements.txt .
-
-RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -r requirements.txt
-
+RUN pip install --no-cache-dir /wheels/*.whl -r requirements.txt
 COPY app/ app/
-COPY models/ models/
 COPY worker/ worker/
 COPY src/ src/
 COPY uwsgi.ini .
-
 EXPOSE 3031
-
 CMD ["uwsgi", "--ini", "uwsgi.ini"]

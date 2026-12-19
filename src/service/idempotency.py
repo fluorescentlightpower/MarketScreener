@@ -14,6 +14,9 @@ class Store:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS results (id TEXT PRIMARY KEY, digest TEXT, payload TEXT, pending TEXT)"
             )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS awaiting_confirm ON results(pending) WHERE pending IS NOT NULL"
+            )
 
     @contextmanager
     def transaction(self):
@@ -23,8 +26,9 @@ class Store:
 
     def compute(self, key, item, predict, job):
         # Only valid predictions reserve the key. A failed window can be corrected.
+        rows = [list(map(float, row)) for row in item["features"]]
         digest = hashlib.sha256(
-            json.dumps([item["timestamps"], item["features"]], allow_nan=False).encode()
+            json.dumps([item["timestamps"], rows], allow_nan=False).encode()
         ).hexdigest()
         with self.transaction() as db:
             row = db.execute(

@@ -1,92 +1,63 @@
-import pickle
-from flask import Flask, jsonify, request
-import pika
 import json
-from src.inference.predict import predict_item
+import logging
+import sqlite3
 
-# RabbitMQ service name and input queue name
-RABBITMQ_HOST = "rabbitmq"
-INPUT_QUEUE = "batch_predictions"
+from flask import Flask, request
 
-MODEL_PATH = "/app/models/model_v1.pkl"
+from src.events import log
+from src.inference.predict import Service
+from src.inference.validation import validate_envelope
+from src.transport.rabbitmq import TRANSIENT, enqueue
 
-app = Flask(__name__)
 
-# Open & deserialize the model as a dict of the model itself and its FEATURES
-with open(MODEL_PATH, 'rb') as f:
-    artifact = pickle.load(f)
+def create_app(service=None):
+    app = Flask(__name__)
+    service = service or Service()
+    app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
 
-model = artifact["model"]
-FEATURES = artifact["features"]
+    @app.get("/health")
+    def health():
+        return {"status": "ok"}
 
-# Send to queue for batch predictions
-def send_to_queue(message: dict):
-    connection = pika.BlockingConnection(
-        pika.ConnectionParameters(host=RABBITMQ_HOST)
-    )
-    channel = connection.channel()
+    @app.get("/ready")
+    def ready():
+        if service.error:
+            return {"status": "unavailable", "error": service.error}, 503
+        return {"status": "ready", "error": None}
 
-    # Durable queue to prevent message deletion if RabbitMQ crashes
-    channel.queue_declare(queue=INPUT_QUEUE, durable=True)
+    @app.post("/infer")
+    @app.post("/predict")
+    @app.post("/predict_batch")
+    def infer():
+        data = request.get_json(silent=True)
+        error = validate_envelope(data)
+        if not error:
+            try:
+                json.dumps(data, allow_nan=False)
+            except ValueError:
+                error = "invalid_json_number"
+        if error:
+            log("invalid_request", logging.WARNING, reason=error)
+            return {"error": error}, 400
+        if service.error:
+            return {"error": "model_unavailable", "detail": service.error}, 503
+        try:
+            if request.path == "/predict_batch":
+                return {"status": "accepted", "job_id": enqueue(data)}, 202
+            response = service.process_windows(data)
+            if all(item["reason"] == "inference_error" for item in response["items"]):
+                return response, 500
+            return response
+        except (*TRANSIENT, sqlite3.OperationalError) as exc:
+            log("unavailable", logging.ERROR, error=type(exc).__name__)
+            return {"error": "infrastructure_unavailable"}, 503
+        except Exception as exc:
+            log("internal_error", logging.ERROR, error=type(exc).__name__)
+            return {"error": "internal_error"}, 500
 
-    channel.basic_publish(
-        exchange="",
-        routing_key=INPUT_QUEUE,
-        body=json.dumps(message),
-        properties=pika.BasicProperties(
-            # Write messages to disk - more stable design
-            delivery_mode=2
-        )
-    )
+    return app
 
-    connection.close()
 
-@app.route("/health", methods=["GET"])
-def health():
-    return jsonify({"status": "ok"}), 200
-
-# Predict for a single record - sync
-@app.route("/predict", methods=["POST"])
-def predict():
-    try:
-        data = request.get_json()
-
-        if data is None:
-            return jsonify({"error": "Request body must be a JSON"}), 400
-
-        result = predict_item(data, model, FEATURES)
-
-        return jsonify(result), 200
-
-    except Exception as e:
-        return jsonify({"error": str(e)}), 400
-
-# Predict for a batch of records - async
-@app.route("/predict_batch", methods=["POST"])
-def predict_batch():
-    try:
-        data = request.get_json()
-
-        if data is None:
-            return jsonify({"error": "Request body must be a JSON"}), 400
-
-        if not isinstance(data, list):
-            return jsonify({"error": "Request body must be a list of JSON objects"}), 400
-
-        message = {
-            "items": data
-        }
-
-        send_to_queue(message)
-
-        return jsonify({
-            "status": "accepted",
-            "message": "Batch prediction task sent to queue, see the results in the worker logs",
-            "items_count": len(data)
-        }), 202
-
-    except Exception as e:
-        return jsonify({"error": str(e)}), 400
-
+app = create_app()
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000)
+    app.run()

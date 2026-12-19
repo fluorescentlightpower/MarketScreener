@@ -1,107 +1,69 @@
 import json
-import pickle
-import pika
+import logging
+import sqlite3
 import time
 
-from src.inference.predict import predict_item
-
-"""
-Worker service for RabbitMQ.
-Connects to the INPUT_QUEUE and calls callback() for all new items.
-Pushes results to RESULT_QUEUE
-"""
-
-RABBITMQ_HOST = "rabbitmq"
-INPUT_QUEUE = "batch_predictions"
-RESULT_QUEUE = "batch_predictions_results"
-
-MODEL_PATH = "/app/models/model_v1.pkl"
+from src.config import RETRIES
+from src.events import log
+from src.inference.predict import Service
+from src.inference.validation import validate_envelope
+from src.transport.rabbitmq import INPUT, OUTPUT, TRANSIENT, channel, publish
 
 
-with open(MODEL_PATH, "rb") as f:
-    artifact = pickle.load(f)
+def handle(service, ch, method, props, body):
+    tag = method.delivery_tag
+    job = props.message_id
+    attempt = (props.headers or {}).get("x-delivery-count", 0)
+    try:
+        payload = json.loads(body)
+        error = validate_envelope(payload)
+        if error or not job or attempt > RETRIES:
+            raise ValueError(error or "invalid_job_or_limit")
+    except (ValueError, RecursionError):
+        log("rejected_message", logging.WARNING, attempt=attempt)
+        ch.basic_nack(tag, requeue=False)
+        return
+    try:
+        response = service.process_windows(payload, job=job)
+        service.store.publish(
+            job, response, lambda data: publish(ch, OUTPUT, data, job)
+        )
+    except (*TRANSIENT, sqlite3.OperationalError) as exc:
+        log("worker_retry", logging.ERROR, attempt=attempt, error=type(exc).__name__)
+        if not ch.is_open:
+            raise
+        if attempt < RETRIES:
+            time.sleep(min(2**attempt, 8))
+        # Reject counts as a failed delivery for quorum queues.
+        ch.basic_reject(tag, requeue=attempt < RETRIES)
+        return
+    except Exception as exc:
+        log("worker_error", logging.ERROR, error=type(exc).__name__)
+        ch.basic_nack(tag, requeue=False)
+        return
+    ch.basic_ack(tag)
 
-model = artifact["model"]
-FEATURES = artifact["features"]
 
-# RabbitMQ takes a longer time to start than the worker.
-# Despite depends_on in docker-compose.yml, worker still fails to start the first time
-def connect_to_rabbitmq():
+def main():
+    service = Service()
+    delay = 1
     while True:
         try:
-            connection = pika.BlockingConnection(
-                pika.ConnectionParameters(host="rabbitmq")
+            with channel() as ch:
+                log("worker_connected")
+                delay = 1
+                ch.basic_qos(prefetch_count=1)
+                ch.basic_consume(INPUT, lambda *args: handle(service, *args))
+                ch.start_consuming()
+        except TRANSIENT as exc:
+            log(
+                "rabbit_reconnect",
+                logging.WARNING,
+                error=type(exc).__name__,
+                delay=delay,
             )
-            print("Connected to RabbitMQ")
-            return connection
-        except pika.exceptions.AMQPConnectionError:
-            print("RabbitMQ is not ready yet, retrying in 5 seconds...")
-            time.sleep(5)
-
-# What to do when a message appears in the INPUT_QUEUE
-def callback(ch, method, properties, body):
-    try:
-        message = json.loads(body)
-        items = message["items"]
-
-        # Predict for all records in the batch
-        results = []
-
-        for item in items:
-            result = predict_item(item, model, FEATURES)
-            results.append(result)
-
-        # JSON-dumps for all results to be published in RESULT_QUEUE
-        result_message = json.dumps({
-            "status": "processed",
-            "items_count": len(items),
-            "results": results
-        })
-
-        # Publish to RESULT_QUEUE
-        ch.basic_publish(
-            exchange="",
-            routing_key=RESULT_QUEUE,
-            body=result_message,
-            properties=pika.BasicProperties(
-                delivery_mode=2
-            )
-        )
-
-        # Print result to be seen in "docker compose logs -f worker"
-        print(result_message)
-
-        # Confirm the successful message processing
-        ch.basic_ack(delivery_tag=method.delivery_tag)
-
-    except Exception as e:
-        print(json.dumps({
-            "status": "error",
-            "error": str(e)
-        }))
-
-        # No confirmation of processing, no queueing the message again
-        ch.basic_nack(
-            delivery_tag=method.delivery_tag,
-            requeue=False
-        )
-
-# Connect to RabbitMQ server, declare queues, loop to listen INPUT_QUEUE
-def main():
-    connection = connect_to_rabbitmq()
-
-    channel = connection.channel()
-
-    channel.queue_declare(queue=INPUT_QUEUE, durable=True)
-    channel.queue_declare(queue=RESULT_QUEUE, durable=True)
-
-    channel.basic_consume(
-        queue=INPUT_QUEUE,
-        on_message_callback=callback
-    )
-
-    print("Worker started...")
-    channel.start_consuming()
+            time.sleep(delay)
+            delay = min(delay * 2, 30)
 
 
 if __name__ == "__main__":

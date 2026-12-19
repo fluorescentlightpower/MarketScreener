@@ -37,3 +37,4 @@ artifacts/**/examples.json
 .ruff_cache/
 runs/
 artifacts/**/evaluation-run.json
+artifacts/**/audit-run.json

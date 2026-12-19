@@ -104,10 +104,10 @@ def analyze_archive(archive):
     }
 
 
-def audit():
+def audit(output="dataset-manifest.json"):
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     analysis = analyze_archive(DATA_ARCHIVE)
-    (MODEL_DIR / "dataset-manifest.json").write_text(
+    (MODEL_DIR / output).write_text(
         json.dumps(analysis, ensure_ascii=False, indent=2), encoding="utf8"
     )
     print(analysis["summary"])
@@ -117,4 +117,4 @@ def audit():
 
 
 if __name__ == "__main__":
-    audit()
+    audit("audit-run.json")
