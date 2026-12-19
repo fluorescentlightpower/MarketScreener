@@ -1,366 +1,143 @@
-Credit Default Prediction Service
+# MarketScreener · direction-state 1m
 
-Описание
+Классификатор устойчивого направления на минутных барах. Вход — 64 закрытых бара одного инструмента, горизонт разметки — 10 баров. Результат не является торговым приказом.
 
-Проект представляет собой production-like сервис машинного обучения для прогнозирования дефолта по кредитным картам. Используется датасет UCI Credit Card (Тайвань). Реализован полный цикл:
+| Код | Класс | Смысл |
+|---|---|---|
+| −1 | SELL_HOLD | Устойчивое снижение |
+| 0 | NEUTRAL | Устойчивое направление не подтверждено |
+| 1 | BUY_HOLD | Устойчивый рост |
 
-обучение модели с использованием метода случайного леса (RandomForestClassifier, scikit-learn)
-сохранение модели
-веб-сервис для инференса
-асинхронная обработка пакетных запросов через RabbitMQ
-контейнеризация и оркестрация (Docker, docker-compose)
-proxy через nginx + uWSGI
+При недостоверном окне сервис выдаёт NO_SIGNAL с причиной и пустыми полями прогноза. Уверенность равна максимуму трёх вероятностей. Порогов, сглаживания и калибровки нет.
 
-Поддерживаются два режима работы:
+## Запуск
 
-синхронный прогноз для единичного запроса (/predict)
-асинхронный прогноз для пакетного запроса (/predict_batch) через очередь
+В корне репозитория выполните в PowerShell с Docker Compose v2 и Linux-контейнерами
 
-Архитектура
-
-Выбрана микросервисная архитектура, так как она позволяет изолировать разные задачи - синхронные и асинхронные запросы. Также каждый сервис отвечает за отдельный участок работы (API, входной трафик, обработка очереди, управление сообщениями). Выше отказоустойчивость (при остановке worker можно делать единичные /predict). Микросервисную архитектуру проще будет масштабировать.
-
-nginx принимает HTTP-запросы и проксирует их в ml_service (uWSGI + Flask).
-ml_service обрабатывает асинхронные запросы и отправляет задачи для пакетной обработки во входную очередь RabbitMQ. Брокер сообщений также может использоваться для масштабирования (например, добавления новых сервисов, базы данных и т. д., которые будут использовать очереди сообщений совместно)
-worker слушает очередь, выполняет инференс и отправляет результаты в очередь результатов.
-
-Баузер / curl
-        |
-        | http://localhost:5000
-        v
-+----------------+
-| nginx          |
-| порт 80        |
-+----------------+
-        |
-        | uwsgi_pass ml_service:3031
-        v
-+----------------+
-| ml_service     |
-| uWSGI + Flask  |
-| expose 3031    |
-+----------------+
-        |
-        | AMQP, host="rabbitmq"
-        v
-+----------------+
-| rabbitmq       |
-| AMQP 5672      |
-| UI 15672       |
-+----------------+
-        ^
-        | AMQP, host="rabbitmq"
-        | 
-+----------------+
-| worker         |
-| читает очередь |
-+----------------+
-
-Доступ по веб-интерфейсу в RabbitMQ:
-
-    Браузер
-        |
-        | http://localhost:15672
-        v
-+----------------+
-| RabbitMQ UI    |
-| guest / guest  |
-+----------------+
-
-Структура репозитория:
-/app - основное приложение сервиса
-/docker - конфигурационный файл для nginx
-/models - модель в формате pickle и скрипт обучения модели
-/notebooks - Jupyter Notebook с базовым отображением параметров обучающих данных
-/src - функции подготовки данных и собственно вызова инференса
-/worker - обработчик сообщений в очередях при асинхронном инференсе
-
-Возможно использование ELK-стека:
-
-Контейнеры пишут структурированные JSON-логи в stdout.
-Filebeat собирает логи docker.
-Logstash парсит и нормализует поля.
-Elasticsearch хранит логи.
-Kibana показывает дашборды и предоставляет поиск.
-
-Основные компоненты для сервиса:
-
-ml_service (Flask + uWSGI)
-worker (обработка очереди)
-rabbitmq (брокер сообщений)
-nginx (reverse proxy)
-
-Запуск
-
-Локально (без Docker)
-
-Создать виртуальное окружение:
-
-python3 -m venv .venv
-source .venv/bin/activate
-
-Установить зависимости:
-
-pip install -r requirements.txt
-
-Обучить модель:
-
-python models/train_model.py
-
-Запустить API:
-
-python -m app.app
-
-Сервис будет доступен на:
-
-http://localhost:5000
-
-Для работы batch-режима локально необходимо отдельно поднять RabbitMQ.
-
-Запуск в Docker
-
-Ссылка на репозиторий Docker Hub:
-
-https://hub.docker.com/repository/docker/fluorescent1800/fi_default_credit/tags/1.0/sha256-846d8da6bb7fedfedd88a6daf62d9ab4f56c4b7d638bc89d342dc9a0c5c2295b
-
-Присутствуют файлы Dockerfile и docker-compose.yml.
-Убедиться, что установлен Docker и Docker Compose.
-Запустить сервисы:
-
+```powershell
 docker compose up --build
+```
 
-Проверить, что сервисы запущены:
+В другом терминале после запуска процессов
 
-docker compose ps
+```powershell
+Invoke-RestMethod http://127.0.0.1:5000/health
+Invoke-RestMethod http://127.0.0.1:5000/ready
+docker compose logs --tail 10 worker
+docker compose run --rm --no-deps -v "./tests:/app/tests:ro" ml_service python -m tests.e2e
+```
 
-Должны быть запущены ml-service, nginx, worker, rabbitmq
+Последняя команда отправляет синтетические окна и читает очередь результатов. Используйте отдельный тестовый стек с пустой очередью. Остановка через `docker compose down` сохраняет именованные тома.
 
-Доступные endpoints:
+### Локально без Docker
 
-API: http://localhost:5000
-RabbitMQ UI: http://localhost:15672
- (пользователь guest / пароль guest)
+Поддерживаются Python 3.12 и 3.13. Пакет обучения указывает 3.13.18, Docker использует ветку 3.13, локальная проверка выполнена на 3.12.14. Версии CatBoost 1.2.10, NumPy 2.4.6, pandas 2.2.3 и scikit-learn 1.6.1 взяты из пакета. Для сервиса достаточно requirements.txt. Для оценки и тестов установите requirements-dev.txt.
 
-Остановка:
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-dev.txt
+python -m app.app
+```
 
-docker compose down
+При наличии готового окружения используйте его Python. Синхронный Flask работает без брокера. Для локальной очереди запустите RabbitMQ 4 с доступом к vhost /, задайте RABBITMQ_HOST, RABBITMQ_USER, RABBITMQ_PASSWORD в обоих процессах и во втором терминале выполните `python -m worker.worker`. Локальный Flask предназначен для разработки.
 
-Примеры запросов
+## API и примеры
 
-Проверка работоспособности (метод GET)
+Nginx принимает HTTP на 127.0.0.1:5000 и передаёт запрос uWSGI. Процессы Flask и worker загружают одну модель на процесс, вызывают общий код src/inference и используют общий SQLite. Лимит тела HTTP — 16 МиБ.
 
-curl http://localhost:5000/health
+| Метод и путь | Ответ |
+|---|---|
+| GET /health | 200, `{"status":"ok"}` |
+| GET /ready | 200 после проверки артефактов при старте или 503 с полем error |
+| POST /infer, /predict | 200 с direction-response-v1 и items в исходном порядке |
+| POST /predict_batch | 202 с полями status=accepted и job_id после подтверждения RabbitMQ |
 
-Ожидаемый ответ:
+Неверные JSON и общие поля дают 400, недоступная модель или инфраструктура — 503, внутренняя ошибка — 500. Неверный отдельный элемент даёт диагностический результат. Асинхронный ответ поступает в RESULT_QUEUE с message_id, равным job_id. Повторный прогноз не публикуется. HTTP-метода опроса очереди нет.
 
-{"status":"ok"}
+Полный запрос формирует [tests/support.py](tests/support.py). В каждом вызове используются актуальные метки UTC и синтетические числа. Следующие команды выполняются с активным Python из корня проекта. Для асинхронной части нужен worker и брокер.
 
-Синхронный прогноз (один объект, POST)
+```powershell
+$base = "http://127.0.0.1:5000"
+$body = python -m tests.support
+Invoke-RestMethod "$base/infer" -Method Post -ContentType application/json -Body $body | ConvertTo-Json -Depth 6
+$batch = $body.Replace("SYNTH", "SYNTH-ASYNC")
+Invoke-RestMethod "$base/predict_batch" -Method Post -ContentType application/json -Body $batch
+```
 
-curl -X POST http://localhost:5000/predict
+Запрос содержит timeframe=1m, lookbackSteps=64, featureColumns в порядке rd_value, open, high, low, close, volume, generatedAt в миллисекундах и непустой массив items. Для каждого элемента нужны symbol, state, reason, pointCount, windowStartTimestamp, windowEndTimestamp, timestamps и features размером 64 × 6 от старых строк к новым.
 
--H "Content-Type: application/json"
--d '{
-"LIMIT_BAL": 20000,
-"SEX": 2,
-"EDUCATION": 2,
-"MARRIAGE": 1,
-"AGE": 24,
-"PAY_0": 2,
-"PAY_2": 2,
-"PAY_3": -1,
-"PAY_4": -1,
-"PAY_5": -2,
-"PAY_6": -2,
-"BILL_AMT1": 3913,
-"BILL_AMT2": 3102,
-"BILL_AMT3": 689,
-"BILL_AMT4": 0,
-"BILL_AMT5": 0,
-"BILL_AMT6": 0,
-"PAY_AMT1": 0,
-"PAY_AMT2": 689,
-"PAY_AMT3": 0,
-"PAY_AMT4": 0,
-"PAY_AMT5": 0,
-"PAY_AMT6": 0
-}'
+Пример результата из исторического пакета, округлённый для чтения
 
-Ответ:
+```json
+{"schema_version":"direction-response-v1","items":[{
+  "schema_version":"direction-result-v1","status":"OK","reason":"model_prediction",
+  "symbol":"0G","timeframe":"1m","windowEndTimestamp":1793145540000,
+  "generatedAt":1797675043558,"model_version":"direction-1m-catboost-v2",
+  "state":0,"state_name":"NEUTRAL","confidence":0.3897664,
+  "probabilities":{"SELL_HOLD":0.2948284,"NEUTRAL":0.3897664,"BUY_HOLD":0.3154052},
+  "price":0.2005,"processing_id":"023f24aaad48fb97ea0beadf","duplicate":false
+}]}
+```
 
-{
-"prediction": 1,
-"probability": 0.81
-}
+При WARMUP статус будет NO_SIGNAL, причина window_not_ready, поля state, state_name, confidence, probabilities и price равны null. Подробности и ограничения описаны в [отчёте об интеграции](reports/integration.md).
 
-Асинхронный пакетный прогноз (POST, содержимое каждого объекта аналогично запросу для синхронного прогноза)
+## Структура и артефакты
 
-curl -X POST http://localhost:5000/predict_batch
+- [Исходный ноутбук](notebooks/Хакатон_на_18_12_26.ipynb) сохранён без правок.
+- src/config.py задаёт константы. src/audit.py, dataset.py, labels.py и features/builder.py отвечают за данные, разметку и общие признаки. src/train.py, evaluate.py и metrics.py реализуют эксперименты.
+- app/app.py и worker/worker.py используют src/inference, src/service и src/transport. Конфигурация прокси находится в docker/nginx.conf.
+- [artifacts/direction_1m](artifacts/direction_1m) содержит обе CBM, manifests, схемы, отчёты и версии исходного окружения. Вложенный README и requirements описывают эксперимент Colab. Для запуска сервиса используйте файлы в корне.
+- Модели включены в Git. Для восстановления из предоставленного пакета распакуйте marketscreener-direction-artifacts.zip в отдельный каталог под artifacts с файлами непосредственно в нём. Укажите пути к model.cbm и model-manifest.json. Локальный examples.json содержит историческое окно и исключён из Git вместе с исходным ZIP данных.
 
--H "Content-Type: application/json"
--d '[
-{ ... объект 1 ... },
-{ ... объект 2 ... }
-]'
+## Воспроизведение
 
-Ответ:
+Для аудита и оценки исходной версии в новом терминале с активным окружением
 
-{
-"status": "accepted",
-"items_count": 2
-}
+```powershell
+$env:DATA_ARCHIVE = "$HOME/Downloads/marketscreener-2026-10-v1.zip"
+python -m src.audit
+python -m src.evaluate
+```
 
-Результаты асинхронной обработки
+CSV внутри ZIP располагаются как .../YYYY-MM-DD/SYMBOL.csv. Колонки timestamp, symbol, rd_value, open, high, low, close, volume и signal_barrier. Последняя проверяется при аудите схемы и исключена из обучения. Результаты audit-run.json и evaluation-run.json сохраняются в MODEL_DIR отдельно от исходных отчётов. При расхождении SHA-256 ZIP оценка требует совпадения имён и SHA-256 всех CSV с manifest обучения.
 
-Результаты не возвращаются напрямую в HTTP-ответе. Они отправляются worker в очередь batch_predictions_results RabbitMQ.
-Для дальнейшей обработки результатов необходимо подписаться на эту очередь.
+Для нового обучения задайте DATA_ARCHIVE как выше и выберите новый каталог и версию в отдельной сессии без переопределений MODEL_PATH и MANIFEST_PATH
 
-Просмотр логов:
+```powershell
+$env:MODEL_DIR = "runs/direction-v3"
+$env:MODEL_VERSION = "direction-1m-catboost-v3"
+python -m src.train
+python -m src.evaluate
+```
 
-docker compose logs -f worker
+Обучение выполняет аудит и сохраняет обе модели, схемы и manifests. В каждом инструменте остаётся первая запись на метку времени, исключаются нечисловые и бесконечные значения. Даты делятся хронологически в пропорции 60/20/20 с округлением границ вниз. Последние 10 минут перед каждой границей исключаются из предыдущей части. Валидная метка требует десяти последовательных будущих баров. Для направления абсолютная доходность должна строго превышать медиану абсолютных будущих доходностей train, а минимум 6 из 10 закрытий должны быть на соответствующей стороне от исходной цены. Иначе класс 0. Признаки используют только текущий и прошлые бары.
 
-Результат пакетного прогноза можно посмотреть через RabbitMQ UI:
+Лимиты train и validation составляют 200 000 и 100 000 строк, seed 42. CatBoost MultiClass с Balanced, до 100 итераций, depth 6, learning rate 0.05, L2 3, ранняя остановка по validation после 30 итераций. Эксперимент без rd_change использует те же строки. На общем test сравниваются обе модели, majority и правило по return_10 и sma_gap_10. Файл оценки сохраняет все метрики и признак превосходства над обоими baseline по macro F1 даже при отрицательном результате. Test не используется для настройки.
 
-http://localhost:15672 (guest/guest)
+[Исходный отчёт](artifacts/direction_1m/evaluation.md) воспроизведён на 1 972 453 примерах. Macro F1 составил 0,4372 с RD, 0,4151 без RD, 0,3487 у правила и 0,2344 у majority. Accuracy majority выше, чем у основной модели (0,5421 против 0,4703). Проверен один месяц. Частые переключения и неподтверждённое происхождение онлайн-RD ограничивают применимость. Гарантий качества на других периодах или доходности нет.
 
-Queues → batch_predictions_results
+## Конфигурация, обновление и откат
 
-Формат запросов и ответов
+Compose читает .env по образцу [.env.example](.env.example). Для локальных процессов задавайте переменные через окружение. Демонстрационные настройки брокера предназначены только для локального стенда.
 
-Формат входного JSON для /predict
+| Переменные | Назначение |
+|---|---|
+| MODEL_DIR, DATA_ARCHIVE | Каталог артефактов Python и путь к ZIP для offline-команд |
+| MODEL_PATH, MANIFEST_PATH, MODEL_VERSION | Файл модели, manifest с соседними схемами и ожидаемая версия |
+| STATE_PATH | SQLite, в Compose оставляйте внутри state/ на общем томе |
+| STALE_SECONDS, HISTORICAL_REPLAY | Лимит от открытия последнего бара 180 секунд, 1 разрешает старые закрытые окна |
+| RABBITMQ_HOST, RABBITMQ_USER, RABBITMQ_PASSWORD | Подключение на 5672, локально хост localhost, внутри Compose rabbitmq |
+| INPUT_QUEUE, RESULT_QUEUE | По умолчанию direction.1m.requests и direction.1m.results |
+| RETRIES, LOG_LEVEL | Две дополнительные попытки, уровень INFO |
 
-JSON-объект с признаками клиента:
+При обновлении поместите проверенный комплект в отдельный подкаталог artifacts, используйте уникальную версию, остановите приём и дождитесь обработки очереди. Сохраните прежние значения трёх MODEL_* для сервиса. В .env поменяйте MODEL_PATH, MANIFEST_PATH и MODEL_VERSION согласованно, выполните `docker compose up -d --force-recreate ml_service worker nginx`, проверьте /ready и контрольное окно. Для отката восстановите предыдущие три значения и повторите перезапуск. Тома сохраняйте. Файлы загружаются при старте, горячей замены нет.
 
-{ объект }
+## Тесты
 
-Структура объекта, названия и форматы полей:
+```powershell
+python -m pytest -q tests/test_unit.py
+python -m pytest -q tests/test_integration.py
+```
 
-LIMIT_BAL (int)
-SEX (int)
-EDUCATION (int)
-MARRIAGE (int)
-AGE (int)
-PAY_0, PAY_2 ... PAY_6 (int)
-BILL_AMT1 ... BILL_AMT6 (float)
-PAY_AMT1 ... PAY_AMT6 (float)
-
-Все поля обязательны и должны соответствовать обучающей выборке. Соответствие наименований полей признаков проверяется. При несовпадении будет ошибка
-
-Формат JSON-ответа /predict
-
-{
-"prediction": 0 или 1,
-"probability": float
-}
-
-Формат запроса /predict_batch
-
-Список JSON-объектов:
-
-[
-{ объект 1 },
-{ объект 2 },
-...
-]
-
-Формат сообщения в очереди результатов
-
-{
-"status": "processed",
-"items_count": int,
-"results": [
-{
-"prediction": 0 или 1,
-"probability": float
-},
-{
-"prediction": 0 или 1,
-"probability": float
-},
-...
-]
-}
-
-Примечания
-
-Порядок признаков сохраняется из обучающей выборки
-Модель загружается из pickle
-Асинхронная обработка реализована через RabbitMQ
-Для надежности используется ручное подтверждение обработки сообщений (ack) в worker
-
-Модель можно преобразовать в формат ONNX-ML для оптимизации.
-Среда инференса может быть легче и быстрее, чем полноценный scikit-learn. ONNX Runtime часто требует меньше RAM для вычисления предсказаний небольших моделей.
-Для преобразования используется skl2onnx примерно следующим образом:
-
-import pickle
-import numpy as np
-from skl2onnx import to_onnx
-
-with open(MODEL_PATH, "rb") as f:
-    artifact = pickle.load(f)
-
-model = artifact["model"]
-features = artifact["features"]
-
-initial_input = np.zeros((1, n_features), dtype=np.float32)
-
-onnx_model = to_onnx(
-    model,
-    initial_input,
-    target_opset=12
-)
-
-onnx_model можно сериализовать и использовать без загрузки Python-объекта sklearn
-
-
-
-Для управления версиями данных и управления экспериментами могут использоваться инструменты DVC и MLflow
-
-DVC (Data Version Control)
-
-Назначение - управлять версиями данных и артефактов модели так же, как Git управляет кодом.
-
-В контексте проекта:
-
-фиксирует версии исходного набора данных
-фиксирует промежуточные данные (feature engineering, train/test split)
-хранит версии обученных моделей (model_v1.pkl, model_v2.pkl, ...)
-позволяет воспроизводить обучение - модель получена из этих данных этим кодом
-
-MLflow
-
-Назначение - отслеживание экспериментов и управление версиями моделей.
-
-В контексте проекта:
-
-логирует параметры модели (n_estimators, class_weight и т.д.)
-логирует метрики (accuracy, f1, ROC AUC)
-хранит версии моделей как эксперименты
-позволяет сравнивать модели (v1, v2, ...)
-может использоваться как реестр моделей
-
-Метрики
-
-При обучении модели оцениваются метрики ROC AUC, Accuracy, F1.
-Также для интерпретации бизнес-пользователями можно оценивать долю просрочек (дефолтов) среди клиентов, которым выдали кредит, и прибыль (доход от клиентов минус потери от просрочек)
-
-Долю просрочек можно рассчитать через предсказания модели:
-вероятности - y_proba = model.predict_proba(X_test)[:, 1]
-пусть порог отсечения threshold = 0.4
-если вероятность дефолта >= 0.4 - отказать
-если вероятность дефолта < 0.4  - одобрить
-approved = y_proba < threshold
-default_rate = y_test[approved].mean() - в среднем дефолт среди одобренных
-
-Прибыль рассчитывается также по прогнозам
-
-profit = (
-    ((y_test[approved] == 0).sum() * profit_good)
-    -
-    ((y_test[approved] == 1).sum() * loss_default)
-)
-
-где например
-
-profit_good = 1000 - прибыль с хорошего клиента
-loss_default = 5000 - потеря с дефолтного клиента
+Первый набор работает без весов и RabbitMQ. Второй требует настоящую модель. Тест исторического примера пропускается без examples.json. Команда проверки очереди приведена в разделе запуска. Синтетические окна проверяют только программный маршрут.
